@@ -9,7 +9,7 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-brightgreen.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**PhobosStream (`v1.1.1`)** is a universal **Zero-RAM & Zero-VRAM video, audio-video, and image Diffusion Transformer streaming engine** — the visual-generation twin to [**DeimosStream**](https://github.com/martianacademy/deimos-stream) — built to run **2026 Frontier `22B–33B+` (`14 GB–68 GB+`) pipelines** (**`LTX-2.5 22B` + `Gemma-4 12B`**, **`FLUX.2 [dev] 32B`**, **`Wan2.2-T2V-A14B` `57.2 GB` Dual-Expert MoE**, **`MiniMax-H3 33B` Video+Audio**, **`HunyuanVideo-13B`**, **`Wan2.1-14B`**) faster and cleaner than **`ComfyUI --lowvram`**, **Python `GGUF` loaders**, and **`Diffusers` `cpu_offload`** inside strictly bounded GPU VRAM (`1.8–6.6 GiB`) and Host Heap (`~1.0–1.6 GiB`) across **NVIDIA CUDA**, **Apple Silicon Metal (`MLX`)**, and **ROCm**.
+**PhobosStream (`v1.1.2`)** is a universal **Zero-RAM & Zero-VRAM video, audio-video, and image Diffusion Transformer streaming engine** — the visual-generation twin to [**DeimosStream**](https://github.com/martianacademy/deimos-stream) — built to run **2026 Frontier `22B–33B+` (`14 GB–68 GB+`) pipelines** (**`LTX-2.5 22B` + `Gemma-4 12B`**, **`FLUX.2 [dev] 32B`**, **`Wan2.2-T2V-A14B` `57.2 GB` Dual-Expert MoE**, **`MiniMax-H3 33B` Video+Audio**, **`HunyuanVideo-13B`**, **`Wan2.1-14B`**) faster and cleaner than **`ComfyUI --lowvram`**, **Python `GGUF` loaders**, and **`Diffusers` `cpu_offload`** inside strictly bounded GPU VRAM (`1.8–6.6 GiB`) and Host Heap (`~1.0–1.6 GiB`) across **NVIDIA CUDA**, **Apple Silicon Metal (`MLX`)**, and **ROCm**.
 
 By combining **Header-Only `torch.device("meta")` Skeletons** (`0.17s–1.51s` load, `-95%` to `-97%` Host Heap), a **2-Slot Pinned Async `MMapRingPrefetcher`** with cgroup-aware page-aligned `madvise(MADV_DONTNEED)` eviction (`5.15×` faster BF16 `mmap`), **Single-Pass Zero-Workspace `nvcc` GGUF Kernels (`phobos_cuda_gguf.cu`)** (`545.6 GB/s` HBM • `7.29×` faster unpack at `0.0` diff) + **`PackedGGUFShadow`** (`-47%` to `-71%` PCIe DMA), **Stage-1 `0 MB`-VRAM CPU-Vocab CLIP & Stage-3 Tiled 3D/Audio VAE Streaming**, and **Compiled Apple Silicon `MLX` Metal Shaders (`@mx.compile`)**, PhobosStream achieves:
 * **68.3 GB `LTX-2.5 22B` + `Gemma-4 12B` (`BF16`) & 35 GB `FLUX.2 [dev] 32B` under a strict `24.0 GiB` GPU cap:**
@@ -124,7 +124,7 @@ By combining **Header-Only `torch.device("meta")` Skeletons** (`0.17s–1.51s` l
 
 ---
 
-## 🏛️ System Architecture (`v1.1.1`)
+## 🏛️ System Architecture (`v1.1.2`)
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/martianacademy/phobos-stream/main/assets/architecture.png" width="100%" alt="PhobosStream Execution Architecture and Memory Benchmarks" />

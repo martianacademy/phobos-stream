@@ -126,3 +126,76 @@ def test_mlx_block_streamer_hybrid_budget_and_first_block_cache(tmp_path: Path) 
     b = np.array(x_fast.astype(mx.float32)).ravel()
     cos_sim = float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12))
     assert cos_sim > 0.999, f"Expected >0.999 cosine similarity on MLX FBCache, got {cos_sim}"
+
+
+def test_mlx_block_streamer_keeps_checkpoint_dtypes_like_load_weights(tmp_path: Path) -> None:
+    """Fresh (float32) quantized blocks must stream BF16/U32 weights exactly as `load_weights` keeps them."""
+    mx = pytest.importorskip("mlx.core")
+    nn = pytest.importorskip("mlx.nn")
+    from mlx.utils import tree_flatten
+
+    class QuantMLXBlock(nn.Module):
+        def __init__(self, dim: int = 64) -> None:
+            super().__init__()
+            self.norm = nn.LayerNorm(dim)
+            self.w1 = nn.Linear(dim, dim * 2, bias=True)
+            self.w2 = nn.Linear(dim * 2, dim, bias=True)
+            self.gate = nn.Linear(dim, dim, bias=True)
+            self.seen: list = []
+
+        def __call__(self, x: Any) -> Any:
+            self.seen.append({k: v.dtype for k, v in tree_flatten(self.parameters())})
+            return x + self.gate(x) * self.w2(nn.silu(self.w1(self.norm(x))))
+
+    def fresh(quantized: bool) -> Any:
+        blk = QuantMLXBlock()
+        if quantized:
+            nn.quantize(blk, group_size=32, bits=8, class_predicate=lambda p, m: p in ("w1", "w2"))
+        return blk
+
+    mx.random.seed(7)
+    num_blocks = 3
+    weights = {}
+    for idx in range(num_blocks):
+        src = QuantMLXBlock()
+        src.set_dtype(mx.bfloat16)
+        nn.quantize(src, group_size=32, bits=8, class_predicate=lambda p, m: p in ("w1", "w2"))
+        for k, v in tree_flatten(src.parameters()):
+            # `norm` stays F32 in the file: mixed-dtype checkpoints must keep every tensor's own dtype.
+            weights[f"layers.{idx}.{k}"] = v.astype(mx.float32) if k.startswith("norm.") else v
+    st_path = tmp_path / "mixed_bf16_u32_f32.safetensors"
+    mx.save_safetensors(str(st_path), weights)
+    file_dtypes = {k.split(".", 2)[2]: v.dtype for k, v in weights.items() if k.startswith("layers.0.")}
+    assert {mx.bfloat16, mx.uint32, mx.float32} <= set(file_dtypes.values())
+
+    x0 = mx.random.normal((1, 10, 64)).astype(mx.bfloat16)
+    ref = [fresh(True) for _ in range(num_blocks)]
+    y_ref = x0
+    for idx, blk in enumerate(ref):
+        blk.load_weights([(k.split(".", 2)[2], v) for k, v in weights.items() if k.startswith(f"layers.{idx}.")])
+        y_ref = blk(y_ref)
+    mx.eval(y_ref)
+
+    one_block = sum(v.nbytes for k, v in weights.items() if k.startswith("layers.0."))
+    for budget_mb in (None, 2.1 * one_block / 1024.0**2):  # all-mmap, then 1 resident + 2 mmap
+        blocks = [fresh(True) for _ in range(num_blocks)]
+        with MLXBlockStreamer(blocks, [st_path], "layers.{i}", memory_budget_mb=budget_mb) as streamer:
+            y = streamer.run_sequence(x0)
+            assert len(streamer.resident_indices) == (0 if budget_mb is None else 1)
+            for blk in blocks:
+                assert blk.seen[-1] == file_dtypes
+            streamer.restore_all()
+            for blk in blocks:
+                assert {k: v.dtype for k, v in tree_flatten(blk.parameters())} == file_dtypes
+        assert y.dtype == y_ref.dtype
+        assert bool(mx.array_equal(y, y_ref)), "streamed output must be bit-identical to load_weights"
+
+    # An explicit dtype choice on the module is still honoured (e.g. F32 checkpoint run in BF16).
+    f32_path = tmp_path / "plain_f32.safetensors"
+    plain = fresh(False)
+    mx.save_safetensors(str(f32_path), {f"layers.0.{k}": v for k, v in tree_flatten(plain.parameters())})
+    chosen = fresh(False)
+    chosen.set_dtype(mx.bfloat16)
+    with MLXBlockStreamer([chosen], [f32_path], "layers.{i}") as streamer:
+        streamer.run_sequence(x0)
+        assert set(chosen.seen[-1].values()) == {mx.bfloat16}

@@ -5,6 +5,22 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from phobos_stream.storage.mmap_loader import MMapTensorLoader
 
+_HALF_FLOATS = {"BF16": "bfloat16", "F16": "float16"}
+
+
+def _stream_dtype(module_dtype: Any, file_dtype: str) -> Any:
+    """Dtype to stream a weight in: the checkpoint's own half-precision, like `mlx.nn.Module.load_weights`.
+
+    A freshly built MLX module is `float32`, which says nothing about the checkpoint; casting BF16/F16
+    weights up to it changes results and slows Metal down. Any other module dtype (`set_dtype`) was
+    chosen on purpose and is honoured.
+    """
+    import mlx.core as mx
+
+    if module_dtype == mx.float32 and file_dtype in _HALF_FLOATS:
+        return getattr(mx, _HALF_FLOATS[file_dtype])
+    return module_dtype
+
 
 class MLXBlockStreamer:
     """Streams MLX transformer blocks on Apple Silicon with optional Hybrid Residency & FBCache.
@@ -115,7 +131,8 @@ class MLXBlockStreamer:
                             f"Missing MLX block weight '{full_key}' in {[p.name for p in self.safetensors_paths]}."
                         )
                     loader, real_key = st_index[full_key]
-                    specs.append((rel_key, loader, real_key, arr.dtype))
+                    file_dtype = str(loader.get_tensor_metadata(real_key)["dtype"])
+                    specs.append((rel_key, loader, real_key, _stream_dtype(arr.dtype, file_dtype)))
                     blk_bytes += loader.get_tensor_byte_size(real_key)
 
                 self._block_specs[idx] = specs
@@ -143,13 +160,13 @@ class MLXBlockStreamer:
                 specs = self._block_specs[idx]
                 if idx in self.resident_indices:
                     loaded = [
-                        (rel_key, loader.read_mlx_array(real_key, target_dtype=orig_dtype))
-                        for rel_key, loader, real_key, orig_dtype in specs
+                        (rel_key, loader.read_mlx_array(real_key, target_dtype=stream_dtype))
+                        for rel_key, loader, real_key, stream_dtype in specs
                     ]
                     blk.update(tree_unflatten(loaded))
                     mx.eval(blk.parameters())
                 else:
-                    empty = [(rel_key, mx.zeros((0,), dtype=orig_dtype)) for rel_key, _, _, orig_dtype in specs]
+                    empty = [(rel_key, mx.zeros((0,), dtype=stream_dtype)) for rel_key, _, _, stream_dtype in specs]
                     blk.update(tree_unflatten(empty))
                     mx.eval(blk.parameters())
 
@@ -168,7 +185,7 @@ class MLXBlockStreamer:
 
         specs = self._block_specs[block_idx]
         blk = self.blocks[block_idx]
-        empty_leaves = [(rel_key, mx.zeros((0,), dtype=orig_dtype)) for rel_key, _, _, orig_dtype in specs]
+        empty_leaves = [(rel_key, mx.zeros((0,), dtype=stream_dtype)) for rel_key, _, _, stream_dtype in specs]
         blk.update(tree_unflatten(empty_leaves))
         mx.eval(blk.parameters())
         if hasattr(mx, "clear_cache"):
@@ -194,8 +211,8 @@ class MLXBlockStreamer:
         specs = self._block_specs[block_idx]
         loaded_leaves: List[Tuple[str, Any]] = []
         bytes_this_block = 0
-        for rel_key, loader, real_key, orig_dtype in specs:
-            arr = loader.read_mlx_array(real_key, target_dtype=orig_dtype)
+        for rel_key, loader, real_key, stream_dtype in specs:
+            arr = loader.read_mlx_array(real_key, target_dtype=stream_dtype)
             loaded_leaves.append((rel_key, arr))
             bytes_this_block += loader.get_tensor_byte_size(real_key)
 
@@ -284,8 +301,8 @@ class MLXBlockStreamer:
             if idx in self.resident_indices:
                 continue
             leaves = [
-                (rel_key, loader.read_mlx_array(real_key, target_dtype=orig_dtype))
-                for rel_key, loader, real_key, orig_dtype in self._block_specs[idx]
+                (rel_key, loader.read_mlx_array(real_key, target_dtype=stream_dtype))
+                for rel_key, loader, real_key, stream_dtype in self._block_specs[idx]
             ]
             blk.update(tree_unflatten(leaves))
             mx.eval(blk.parameters())
