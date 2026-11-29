@@ -22,7 +22,7 @@ def main() -> None:
 
 
 @main.command()
-@click.option("--host", default="0.0.0.0", help="Host interface to bind")
+@click.option("--host", default="127.0.0.1", help="Host interface to bind (the API has no authentication; 0.0.0.0 exposes it to your network)")
 @click.option("--port", default=8088, type=int, help="Port to listen on")
 @click.option("--hf-model", default=None, help="HuggingFace repo ID or local Diffusers path (e.g. Wan-AI/Wan2.1-T2V-1.3B-Diffusers)")
 @click.option("--manifest-path", default=None, type=click.Path(exists=True), help="Path to manifest.json")
@@ -32,6 +32,8 @@ def main() -> None:
 @click.option("--cache-thresh", default=0.0, type=float, help="Optional TeaCache / First-Block Residual Cache relative L1 threshold (e.g. 0.12)")
 @click.option("--backend", default="auto", type=click.Choice(["auto", "mlx", "cuda", "gguf", "cpu"]))
 @click.option("--allow-synthetic", is_flag=True, default=False, help="Allow synthetic benchmark weights when no model is set")
+@click.option("--cors-origin", "cors_origins", multiple=True, help="Browser origin allowed to call the API (repeatable; none by default)")
+@click.option("--allow-url-and-path-inputs", is_flag=True, default=False, help="Let clients pass URLs and server file paths as input_image (trusted networks only)")
 def serve(
     host: str,
     port: int,
@@ -43,6 +45,8 @@ def serve(
     cache_thresh: float,
     backend: str,
     allow_synthetic: bool,
+    cors_origins: tuple,
+    allow_url_and_path_inputs: bool,
 ) -> None:
     """Launch the OpenAI/Sora-compatible HTTP & WebSocket API Gateway."""
     manifest = ModelShardsManifest.load(Path(manifest_path)) if manifest_path else None
@@ -55,6 +59,8 @@ def serve(
         vram_budget_mb=vram_budget_mb,
         ram_budget_mb=ram_budget_mb,
         cache_rel_l1_thresh=cache_thresh,
+        cors_origins=cors_origins,
+        allow_url_and_path_inputs=allow_url_and_path_inputs,
     )
     target = hf_model or (manifest.model_name if manifest else "default")
     click.echo(f"[*] Starting PhobosStream Gateway on http://{host}:{port} [Model: {target} | Mode: {stream_mode}]")

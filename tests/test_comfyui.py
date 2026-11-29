@@ -165,3 +165,18 @@ def test_standalone_comfyui_manager_git_clone_import(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, f"Standalone import failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
     assert "STANDALONE_OK:" in proc.stdout
+
+
+def test_comfyui_bundle_matches_src_and_ships_only_what_nodes_use() -> None:
+    """Every bundled engine file equals `src`, and unreachable modules (server, CLI, pipelines...) stay out."""
+    import runpy
+
+    repo_root = Path(__file__).resolve().parent.parent
+    sync = runpy.run_path(str(repo_root / "scripts" / "sync_comfyui_bundle.py"))
+    bundle, expected = sync["BUNDLE"], sync["bundle_files"]()
+    shipped = sorted(
+        p.relative_to(bundle).as_posix() for p in bundle.rglob("*") if p.is_file() and "__pycache__" not in p.parts
+    )
+    assert shipped == expected, "run scripts/sync_comfyui_bundle.py"
+    for rel in expected:
+        assert (bundle / rel).read_bytes() == (sync["SRC"] / rel).read_bytes(), rel

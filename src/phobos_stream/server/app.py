@@ -4,7 +4,7 @@ import asyncio
 import base64
 from pathlib import Path
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 import uuid
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,6 +27,27 @@ from phobos_stream.streaming import BlockStreamMode
 from phobos_stream.types import BackendType, GenerationConfig
 
 
+def _inline_image(value: str) -> str:
+    """Return `value` as a `data:image/...` URL; reject anything that would make the server fetch or open it.
+
+    The gateway has no authentication, so a client-supplied URL would be a server-side request and a
+    path would read the host's files. Bare base64 is wrapped so it can never be taken for a path.
+    """
+    src = value.strip()
+    payload = src.split(",", 1)[1] if src.startswith("data:image/") and "," in src else src
+    try:
+        raw = base64.b64decode("".join(payload.split()), validate=True)
+    except ValueError:
+        raw = b""
+    if len(raw) < 12:
+        raise HTTPException(
+            status_code=400,
+            detail="input_image must be a base64 or data:image/ payload. URLs and file paths are disabled; "
+            "start the server with --allow-url-and-path-inputs to trust every client with them.",
+        )
+    return src if payload is not src else f"data:image/unknown;base64,{payload}"
+
+
 def create_app(
     manifest: Optional[ModelShardsManifest] = None,
     backend_type: BackendType = BackendType.AUTO,
@@ -37,6 +58,8 @@ def create_app(
     vram_budget_mb: Optional[float] = None,
     ram_budget_mb: Optional[float] = None,
     cache_rel_l1_thresh: float = 0.0,
+    cors_origins: Sequence[str] = (),
+    allow_url_and_path_inputs: bool = False,
 ) -> FastAPI:
     """Factory to create configured FastAPI service supporting shard manifests and real HF models."""
     app = FastAPI(
@@ -45,13 +68,13 @@ def create_app(
         version="0.5.0",
     )
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(cors_origins),
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     out_dir = Path(output_dir) if output_dir else Path("outputs")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -184,6 +207,9 @@ def create_app(
 
     @app.post("/v1/videos/generations", response_model=VideoGenerationResponse)
     def generate_video(req: VideoGenerationRequest) -> VideoGenerationResponse:
+        input_image = req.input_image
+        if input_image and not allow_url_and_path_inputs:
+            input_image = _inline_image(input_image)
         _select_model_architecture(req.model)
         config = GenerationConfig(
             prompt=req.prompt,
@@ -196,7 +222,7 @@ def create_app(
             guidance_scale=req.guidance_scale,
             seed=req.seed if req.seed is not None else 42,
             cache_rel_l1_thresh=max(cache_rel_l1_thresh, req.cache_rel_l1_thresh),
-            input_image=req.input_image,
+            input_image=input_image,
         )
         active_runner: Any = hf_engine if hf_engine is not None else engine
         try:
